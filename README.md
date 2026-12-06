@@ -13,7 +13,7 @@
 1. Supabase → **midastouch (Nikasha)** project → **SQL Editor** → New query.
 2. Paste all of `supabase/setup.sql` → **Run**. It only creates `cnc_*` objects and is safe to re-run.
 3. The dashboard login is your existing Nikasha account **nayak.vignesh113@gmail.com**. To add another teacher, run
-   `insert into cnc_instructors(email) values ('someone@mite.ac.in');` (they need a confirmed account in that project).
+   `insert into cnc_instructors(email) values ('someone@college.ac.in');` (they need a confirmed account in that project).
 
 ## 2. Host on GitHub Pages
 1. Create a repo (e.g. `tnrc-lesson`), upload everything in this folder *except* `source/` (optional), and commit.
