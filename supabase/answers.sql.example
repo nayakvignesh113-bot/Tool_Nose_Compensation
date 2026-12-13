@@ -1,0 +1,14 @@
+-- TEMPLATE ONLY. Copy to supabase/answers.sql (git-ignored, never commit it: this repository is public),
+-- fill in your questions and key, then run it in the Supabase SQL Editor AFTER setup.sql.
+-- Or let source/lesson.py write answers.sql for you from source/key.py.
+-- options: [{"id","text"}] shown to students · answer: the correct option id · feedback: {"option id": "why it is wrong"}
+-- (feedback and the key stay in the database; students are told only right or wrong, and see `why` only when right)
+insert into public.cnc_questions(module_id,qid,ord,scene,prompt,options,answer,feedback,why) values
+('tnrc-v1','q1',1,'nose','Question text?',
+ '[{"id":"a","text":"Option A"},{"id":"b","text":"Option B"},{"id":"c","text":"Option C"},{"id":"d","text":"Option D"}]',
+ 'x',  -- correct option id
+ '{"a":"Why A is wrong","b":"Why B is wrong","c":"Why C is wrong","d":"Why D is wrong"}',
+ 'Explanation of the correct answer.')
+-- ,('tnrc-v1','q2',2,'error', ... )   one row per question, q1..q8, scene ids as in assets/timeline.json
+on conflict (module_id,qid) do update set ord=excluded.ord,scene=excluded.scene,prompt=excluded.prompt,
+  options=excluded.options,answer=excluded.answer,feedback=excluded.feedback,why=excluded.why;

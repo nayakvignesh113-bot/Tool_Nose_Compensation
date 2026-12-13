@@ -2,6 +2,9 @@
 -- CNC video lesson: Tool Nose Radius Compensation — Supabase setup
 -- Run ONCE in: Supabase Dashboard → (Nikasha project) → SQL Editor → New query → paste → Run
 -- Safe to re-run. Creates only cnc_* objects; touches nothing else.
+-- The questions and answer key are NOT in this public file. After this file, paste and run your
+-- private supabase/answers.sql (see answers.sql.example; answers.sql is git-ignored).
+-- Students start a lesson with their USN + a PIN that you issue from the dashboard (Roster & PINs).
 -- =====================================================================
 begin;
 -- TNRC video lesson: tracking + grading backend (all objects prefixed cnc_)
@@ -80,6 +83,22 @@ create table if not exists public.cnc_instructors (
   email text primary key
 );
 
+-- class roster: only listed USNs can start a lesson, with the PIN issued to them (stored as a bcrypt hash)
+create table if not exists public.cnc_roster (
+  usn text primary key,
+  name text not null,
+  pin_hash text not null,
+  issued_at timestamptz not null default now()
+);
+
+-- wrong-PIN log, used to slow down guessing (10 wrong PINs per USN per hour)
+create table if not exists public.cnc_pin_fails (
+  id bigserial primary key,
+  usn text not null,
+  at timestamptz not null default now()
+);
+create index if not exists cnc_pin_fails_usn on public.cnc_pin_fails(usn, at);
+
 -- ---------- RLS ----------
 alter table public.cnc_modules     enable row level security;
 alter table public.cnc_questions   enable row level security;
@@ -87,6 +106,8 @@ alter table public.cnc_attempts    enable row level security;
 alter table public.cnc_responses   enable row level security;
 alter table public.cnc_events      enable row level security;
 alter table public.cnc_instructors enable row level security;
+alter table public.cnc_roster      enable row level security;
+alter table public.cnc_pin_fails   enable row level security;
 
 -- instructor = signed-in user whose CONFIRMED email is on the allowlist
 create or replace function public.cnc_is_instructor() returns boolean
@@ -98,7 +119,7 @@ revoke all on function public.cnc_is_instructor() from public, anon;
 grant execute on function public.cnc_is_instructor() to authenticated;
 
 do $$ declare t text; begin
-  foreach t in array array['cnc_modules','cnc_questions','cnc_attempts','cnc_responses','cnc_events','cnc_instructors'] loop
+  foreach t in array array['cnc_modules','cnc_questions','cnc_attempts','cnc_responses','cnc_events','cnc_instructors','cnc_roster','cnc_pin_fails'] loop
     execute format('drop policy if exists instructor_read on public.%I', t);
     execute format('create policy instructor_read on public.%I for select to authenticated using ((select public.cnc_is_instructor()))', t);
   end loop;
@@ -108,11 +129,14 @@ drop policy if exists instructor_delete on public.cnc_attempts;
 create policy instructor_delete on public.cnc_attempts for delete to authenticated using ((select public.cnc_is_instructor()));
 drop policy if exists instructor_update on public.cnc_modules;
 create policy instructor_update on public.cnc_modules for update to authenticated using ((select public.cnc_is_instructor())) with check ((select public.cnc_is_instructor()));
+drop policy if exists instructor_delete on public.cnc_roster;
+create policy instructor_delete on public.cnc_roster for delete to authenticated using ((select public.cnc_is_instructor()));
 
-revoke all on public.cnc_modules, public.cnc_questions, public.cnc_attempts, public.cnc_responses, public.cnc_events, public.cnc_instructors from anon;
-revoke all on public.cnc_modules, public.cnc_questions, public.cnc_attempts, public.cnc_responses, public.cnc_events, public.cnc_instructors from authenticated;
-grant select on public.cnc_modules, public.cnc_questions, public.cnc_attempts, public.cnc_responses, public.cnc_events, public.cnc_instructors to authenticated;
-grant delete on public.cnc_attempts to authenticated;
+revoke all on public.cnc_modules, public.cnc_questions, public.cnc_attempts, public.cnc_responses, public.cnc_events, public.cnc_instructors, public.cnc_roster, public.cnc_pin_fails from anon;
+revoke all on public.cnc_modules, public.cnc_questions, public.cnc_attempts, public.cnc_responses, public.cnc_events, public.cnc_instructors, public.cnc_roster, public.cnc_pin_fails from authenticated;
+grant select on public.cnc_modules, public.cnc_questions, public.cnc_attempts, public.cnc_responses, public.cnc_events, public.cnc_instructors, public.cnc_pin_fails to authenticated;
+grant select (usn, name, issued_at) on public.cnc_roster to authenticated;  -- never the PIN hash
+grant delete on public.cnc_attempts, public.cnc_roster to authenticated;
 grant update (is_open) on public.cnc_modules to authenticated;
 
 -- ---------- helpers ----------
@@ -142,27 +166,78 @@ begin
 end $$;
 
 -- ---------- student RPCs (anon) ----------
-create or replace function public.cnc_start(p_module text, p_usn text, p_name text, p_ua text default null)
+-- creates the attempt; internal, called only by cnc_start (after the PIN check) and cnc_retake (after the token check)
+create or replace function public.cnc_new_attempt(p_module text, p_usn text, p_name text, p_ua text default null)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare m public.cnc_modules; a public.cnc_attempts; n int; today int; v_usn text := upper(regexp_replace(coalesce(p_usn,''), '\s', '', 'g'));
-        nm text := btrim(regexp_replace(coalesce(p_name,''), '\s+', ' ', 'g')); best int;
+declare m public.cnc_modules; a public.cnc_attempts; n int; today int; best int;
 begin
   select * into m from public.cnc_modules where id = p_module;
   if not found then raise exception 'unknown module'; end if;
   if not m.is_open then raise exception 'This lesson is closed by the instructor.'; end if;
-  if v_usn !~ '^[0-9][A-Z]{2}[0-9]{2}[A-Z]{2,3}[0-9]{3}$' then raise exception 'Enter a valid USN (e.g. 4MT22ME001).'; end if;
-  if length(nm) < 2 or length(nm) > 80 then raise exception 'Enter your full name.'; end if;
-  select count(*) into today from public.cnc_attempts where module_id = p_module and usn = v_usn and started_at > now() - interval '1 day';
+  select count(*) into today from public.cnc_attempts where module_id = p_module and usn = p_usn and started_at > now() - interval '1 day';
   if today >= 10 then raise exception 'Too many attempts today. Try again tomorrow.'; end if;
-  select count(*), max(score) into n, best from public.cnc_attempts where module_id = p_module and usn = v_usn;
+  select count(*), max(score) into n, best from public.cnc_attempts where module_id = p_module and usn = p_usn;
   insert into public.cnc_attempts(module_id, usn, name, attempt_no, total, user_agent)
-  values (p_module, v_usn, nm, n + 1, (select count(*) from public.cnc_questions where module_id = p_module), left(p_ua, 300))
+  values (p_module, p_usn, p_name, n + 1, (select count(*) from public.cnc_questions where module_id = p_module), left(p_ua, 300))
   returning * into a;
   return jsonb_build_object('attempt_id', a.id, 'token', a.token, 'attempt_no', a.attempt_no, 'usn', a.usn, 'name', a.name,
     'previous_best', best, 'duration', m.duration_s, 'title', m.title,
     'questions', (select jsonb_agg(jsonb_build_object('qid', qid, 'scene', scene, 'prompt', prompt, 'options', options) order by ord)
                   from public.cnc_questions where module_id = p_module));
 end $$;
+revoke all on function public.cnc_new_attempt(text,text,text,text) from public, anon, authenticated;
+
+-- the old version took any USN + typed name; it is removed so only the PIN-checked one remains
+drop function if exists public.cnc_start(text,text,text,text);
+-- start: the USN must be on the roster and the PIN must match. A wrong PIN is logged (not raised,
+-- so the log row is kept) and returns {error}; 10 wrong PINs per USN per hour pause that USN.
+create or replace function public.cnc_start(p_module text, p_usn text, p_pin text, p_ua text default null)
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare v_usn text := upper(regexp_replace(coalesce(p_usn,''), '\s', '', 'g')); st public.cnc_roster; fails int;
+begin
+  if v_usn !~ '^[0-9][A-Z]{2}[0-9]{2}[A-Z]{2,3}[0-9]{3}$' then raise exception 'Enter a valid USN (e.g. 4MT22ME001).'; end if;
+  select count(*) into fails from public.cnc_pin_fails where usn = v_usn and at > now() - interval '1 hour';
+  if fails >= 10 then raise exception 'Too many wrong PINs for this USN. Wait an hour or ask your instructor for a new PIN.'; end if;
+  select * into st from public.cnc_roster where usn = v_usn;
+  if not found or st.pin_hash is distinct from crypt(coalesce(p_pin, ''), st.pin_hash) then
+    delete from public.cnc_pin_fails where usn = v_usn and at < now() - interval '1 day';
+    insert into public.cnc_pin_fails(usn) values (v_usn);
+    return jsonb_build_object('error', 'USN or PIN is wrong. Use the PIN your instructor gave you.');
+  end if;
+  return public.cnc_new_attempt(p_module, v_usn, st.name, p_ua);
+end $$;
+
+-- retake: the finished attempt's token proves who the student is, so no PIN is needed again
+create or replace function public.cnc_retake(p_attempt uuid, p_token uuid, p_ua text default null)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare a public.cnc_attempts := public.cnc_auth(p_attempt, p_token);
+begin
+  return public.cnc_new_attempt(a.module_id, a.usn, a.name, p_ua);
+end $$;
+
+-- instructor: add students / issue new PINs. p_rows = [{"usn":..,"name":..},...]. Returns each new
+-- 6-digit PIN once (only its hash is stored). Issuing again for a USN replaces its PIN.
+create or replace function public.cnc_roster_issue(p_rows jsonb)
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
+declare e jsonb; v_usn text; nm text; pin text; res jsonb := '[]'::jsonb;
+begin
+  if not public.cnc_is_instructor() then raise exception 'instructors only' using errcode = '42501'; end if;
+  if jsonb_typeof(p_rows) is distinct from 'array' or jsonb_array_length(p_rows) > 500 then raise exception 'send a list of up to 500 students'; end if;
+  for e in select * from jsonb_array_elements(p_rows) loop
+    v_usn := upper(regexp_replace(coalesce(e->>'usn',''), '\s', '', 'g'));
+    nm := btrim(regexp_replace(coalesce(e->>'name',''), '\s+', ' ', 'g'));
+    if v_usn !~ '^[0-9][A-Z]{2}[0-9]{2}[A-Z]{2,3}[0-9]{3}$' then raise exception 'Not a valid USN: %', left(v_usn, 20); end if;
+    if length(nm) < 2 or length(nm) > 80 then raise exception 'Name missing for %', v_usn; end if;
+    pin := lpad(((('x' || encode(gen_random_bytes(4), 'hex'))::bit(32)::bigint % 1000000))::text, 6, '0');
+    insert into public.cnc_roster(usn, name, pin_hash, issued_at) values (v_usn, nm, crypt(pin, gen_salt('bf', 8)), now())
+      on conflict (usn) do update set name = excluded.name, pin_hash = excluded.pin_hash, issued_at = now();
+    delete from public.cnc_pin_fails where usn = v_usn;
+    res := res || jsonb_build_array(jsonb_build_object('usn', v_usn, 'name', nm, 'pin', pin));
+  end loop;
+  return res;
+end $$;
+revoke all on function public.cnc_roster_issue(jsonb) from public, anon;
+grant execute on function public.cnc_roster_issue(jsonb) to authenticated;
 
 create or replace function public.cnc_resume(p_attempt uuid, p_token uuid)
 returns jsonb language plpgsql security definer set search_path = public as $$
@@ -174,7 +249,7 @@ begin
     'questions', (select jsonb_agg(jsonb_build_object('qid', qid, 'scene', scene, 'prompt', prompt, 'options', options) order by ord)
                   from public.cnc_questions where module_id = a.module_id),
     'answered', coalesce((select jsonb_agg(jsonb_build_object('qid', r.qid, 'chosen', r.chosen, 'correct', r.correct,
-                    'answer', q.answer, 'why', q.why, 'feedback', q.feedback -> r.chosen))
+                    'why', case when r.correct then q.why end))  -- never the key: a retake could reuse it
                   from public.cnc_responses r join public.cnc_questions q on q.module_id = a.module_id and q.qid = r.qid
                   where r.attempt_id = a.id), '[]'::jsonb));
 end $$;
@@ -198,8 +273,10 @@ begin
   else
     select * into r from public.cnc_responses where attempt_id = a.id and qid = p_qid;
   end if;
-  return jsonb_build_object('first', first, 'chosen', r.chosen, 'correct', r.correct, 'answer', q.answer, 'why', q.why,
-                            'feedback', q.feedback -> r.chosen);
+  -- only right/wrong goes back. The key and the wrong-option feedback (which often names the
+  -- right option) stay in the database, so a throwaway attempt cannot harvest them for a retake.
+  return jsonb_build_object('first', first, 'chosen', r.chosen, 'correct', r.correct,
+                            'why', case when r.correct then q.why end);
 end $$;
 
 create or replace function public.cnc_progress(p_attempt uuid, p_token uuid, p_max_pos numeric, p_segments jsonb,
@@ -243,18 +320,17 @@ begin
     'best', (select max(score) from public.cnc_attempts where module_id = a.module_id and usn = a.usn));
 end $$;
 
-revoke all on function public.cnc_start(text,text,text,text), public.cnc_resume(uuid,uuid), public.cnc_answer(uuid,uuid,text,text,int,numeric),
+revoke all on function public.cnc_start(text,text,text,text), public.cnc_retake(uuid,uuid,text), public.cnc_resume(uuid,uuid), public.cnc_answer(uuid,uuid,text,text,int,numeric),
   public.cnc_progress(uuid,uuid,numeric,jsonb,numeric,jsonb), public.cnc_complete(uuid,uuid), public.cnc_merge(jsonb) from public;
 revoke all on function public.cnc_merge(jsonb) from anon, authenticated;
-grant execute on function public.cnc_start(text,text,text,text), public.cnc_resume(uuid,uuid), public.cnc_answer(uuid,uuid,text,text,int,numeric),
+grant execute on function public.cnc_start(text,text,text,text), public.cnc_retake(uuid,uuid,text), public.cnc_resume(uuid,uuid), public.cnc_answer(uuid,uuid,text,text,int,numeric),
   public.cnc_progress(uuid,uuid,numeric,jsonb,numeric,jsonb), public.cnc_complete(uuid,uuid) to anon, authenticated;
 
--- ---------- lesson + questions ----------
+-- ---------- lesson ----------
 insert into public.cnc_modules(id,title,duration_s) values ('tnrc-v1','Tool Nose Radius Compensation (G41/G42/G40)',346.625)
  on conflict (id) do update set title=excluded.title, duration_s=excluded.duration_s;
-insert into public.cnc_questions(module_id,qid,ord,scene,prompt,options,answer,feedback,why) values
-('tnrc-v1','q1',1,'nose','With tool nose radius compensation OFF, which point does the control move exactly along the programmed path?','[{"id": "a", "text": "The centre of the nose radius"}, {"id": "b", "text": "The imaginary tool tip, where the X and Z tangents to the nose meet"}, {"id": "c", "text": "The actual point of the nose arc that is in contact with the work"}, {"id": "d", "text": "The turret reference point"}]'::jsonb,'b','{"a": "The nose centre is only the programmed point when tip code 0 or 9 is used. Normally, offsets are touched off on X and Z, which locate the imaginary tip.", "b": "", "c": "The contact point moves around the arc as the direction changes. The control doesn''t track it — that is exactly why errors appear.", "d": "The tool geometry offsets shift the turret reference to the touched-off point — the imaginary tip — so that is what follows the path."}'::jsonb,'Touch-off sets X on the diameter and Z on the face; both lie on tangents whose intersection is the imaginary tip, so that is the point the control drives along the path.'),('tnrc-v1','q2',2,'error','On which features does an uncompensated nose radius produce NO dimensional error?','[{"id": "a", "text": "45° chamfers"}, {"id": "b", "text": "Convex corner radii"}, {"id": "c", "text": "Straight turning along Z and facing along X"}, {"id": "d", "text": "Tapers of any angle"}]'::jsonb,'c','{"a": "45° is where the error is largest (0.414 R).", "b": "Arcs are cut oversize; the error peaks halfway around the arc.", "c": "", "d": "Any taper between 0° and 90° has a non-zero error R(sin θ + cos θ − 1)."}'::jsonb,'Moving parallel to Z or X, the nose''s tangent point lies on the same line as the imaginary tip, so the cut surface lands exactly on the programmed line.'),('tnrc-v1','q3',3,'calc','A 45° chamfer is finished with a 0.8 mm nose radius and compensation OFF. The error normal to the chamfer is about:','[{"id": "a", "text": "0.80 mm"}, {"id": "b", "text": "0.23 mm"}, {"id": "c", "text": "1.13 mm"}, {"id": "d", "text": "0.33 mm"}]'::jsonb,'d','{"a": "That is R itself. The error is R(sin 45° + cos 45° − 1) = 0.414 R.", "b": "0.23 mm is R(1 − cos 45°) — not the right relation. Use e = R(sin θ + cos θ − 1).", "c": "1.13 mm is R√2 — the distance from nose centre to imaginary tip, not the surface error.", "d": ""}'::jsonb,'e = R(sin 45° + cos 45° − 1) = 0.414 × 0.8 ≈ 0.33 mm, normal to the chamfer (≈ 0.94 mm on diameter).'),('tnrc-v1','q4',4,'g4142','Standard lathe view (+X up, tool above the centre line). Outside-diameter turning toward the chuck uses:','[{"id": "a", "text": "G41"}, {"id": "b", "text": "G42"}, {"id": "c", "text": "G40"}, {"id": "d", "text": "G43"}]'::jsonb,'b','{"a": "Facing along the motion (−Z), the tool is on the RIGHT of the profile, so it is G42. G41 is for boring toward the chuck.", "b": "", "c": "G40 cancels compensation.", "d": "G43 is tool length compensation on machining centres, not nose radius compensation."}'::jsonb,'Facing along the motion (toward the chuck, −Z) with the tool above the profile, the tool is on the right → G42.'),('tnrc-v1','q5',5,'g4142','Same view. Boring an inside diameter toward the chuck uses:','[{"id": "a", "text": "G42"}, {"id": "b", "text": "G40"}, {"id": "c", "text": "G41"}, {"id": "d", "text": "Either — the control decides from the tip code"}]'::jsonb,'c','{"a": "Inside the bore the tool is on the other side of the profile — LEFT of the motion — so G41.", "b": "G40 cancels compensation.", "c": "", "d": "The tip code sets where the imaginary tip lies on the nose; the side of the profile is still chosen by G41/G42."}'::jsonb,'Inside the bore the tool is below the wall it cuts — on the left of the motion toward the chuck → G41.'),('tnrc-v1','q6',6,'offsets','Which two values must be in the tool offset page for compensation to work correctly?','[{"id": "a", "text": "Nose radius R and tip orientation code T"}, {"id": "b", "text": "X and Z geometry offsets only"}, {"id": "c", "text": "Nose radius R and the wear X value"}, {"id": "d", "text": "Cutting speed and feed"}]'::jsonb,'a','{"a": "", "b": "X and Z locate the imaginary tip, but without R and T the control can''t compute the nose-centre offset.", "c": "Wear X adjusts size; the control still needs T to know where the imaginary tip lies.", "d": "Speed and feed are programmed with S and F; they do not affect the compensation geometry."}'::jsonb,'R gives the offset distance and T tells the control where the imaginary tip lies relative to the nose centre; both are needed.'),('tnrc-v1','q7',7,'offsets','What does the tip orientation code (T) tell the control?','[{"id": "a", "text": "The insert shape (C, D, V…)"}, {"id": "b", "text": "The direction of the imaginary tip from the nose centre"}, {"id": "c", "text": "Which side of the profile the tool is on"}, {"id": "d", "text": "How much nose wear to add"}]'::jsonb,'b','{"a": "Insert shape is not entered for compensation. T describes direction only.", "b": "", "c": "That is chosen in the program with G41/G42, not by T.", "d": "Wear is entered in the wear R column; T is a direction code."}'::jsonb,'T is a direction code: which way the imaginary tip lies from the nose centre (0/9 = the centre itself).'),('tnrc-v1','q8',8,'program','Which is the correct way to switch ON nose radius compensation?','[{"id": "a", "text": "On the first G02/G03 arc of the profile"}, {"id": "b", "text": "On a straight G00/G01 move, clear of the part, longer than the nose radius"}, {"id": "c", "text": "In a block with no X or Z motion, just before the profile"}, {"id": "d", "text": "On the first cutting move, with the tool already touching the part"}]'::jsonb,'b','{"a": "Starting compensation on an arc raises an alarm on most controls.", "b": "", "c": "The offset is built up during motion; a block with no X/Z motion gives it nothing to work with.", "d": "The tool would gouge or leave a mark as the offset builds up. Start in clear air."}'::jsonb,'The offset is built up during a straight move; it must happen in clear air and be longer than the nose radius.')
-on conflict (module_id,qid) do update set ord=excluded.ord,scene=excluded.scene,prompt=excluded.prompt,options=excluded.options,answer=excluded.answer,feedback=excluded.feedback,why=excluded.why;
+-- The 8 questions with their answer key are loaded from your PRIVATE supabase/answers.sql
+-- (git-ignored; format in supabase/answers.sql.example). Run it right after this file.
 
 -- Who may open the instructor dashboard (must be a CONFIRMED Supabase Auth user in this project)
 insert into public.cnc_instructors(email) values ('nayak.vignesh113@gmail.com') on conflict do nothing;

@@ -1,0 +1,4 @@
+# Private answer key: never commit (this repository is public)
+supabase/answers.sql
+source/key.py
+source/__pycache__/

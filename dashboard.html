@@ -165,6 +165,15 @@ tbody tr{cursor:pointer} tbody tr:hover{background:var(--panel2)}
     <div class="tw"><table id="stuTbl"></table></div>
     <div class="note">Click a row for attempt details, each answer and watch timeline. Flags: <span class="tag r">name?</span> one USN used with different names · <span class="tag a">skip×n</span> blocked attempts to skip ahead · <span class="tag a">away×n</span> left the tab while playing · <span class="tag a">fast</span> median answer time under 4 s.</div>
   </div>
+
+  <div class="card panel" style="margin-top:14px">
+    <div class="ph"><h2>Roster &amp; PINs</h2><div class="acts"><span class="muted" id="rosterN" style="font-size:12px"></span></div></div>
+    <div class="note" style="margin:0 0 8px">Only students on this list can start the lesson, with their USN and a 6-digit PIN. Paste one student per line as <span class="mono">USN, Name</span> (or two columns copied from Excel) and press <b>Issue PINs</b>. Each PIN is shown only once, here: download the CSV and give each student their own PIN. Issuing again for a USN replaces its PIN (for a forgotten PIN, or after 10 wrong tries in an hour).</div>
+    <textarea id="rosterIn" rows="5" spellcheck="false" placeholder="4MT22ME001, Asha K" style="width:100%;font:13px/1.5 'JetBrains Mono',monospace;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px 10px"></textarea>
+    <div style="display:flex;gap:8px;margin-top:8px"><button class="btn pri" id="rosterIssue" type="button">Issue PINs</button><button class="btn hidden" id="rosterCsv" type="button">⬇ CSV of new PINs</button></div>
+    <div class="err" id="rosterErr"></div>
+    <div class="tw hidden" id="rosterOutW" style="max-height:320px"><table id="rosterOut"></table></div>
+  </div>
 </section>
 </div>
 
@@ -240,7 +249,7 @@ async function load() {
     $('openToggle').textContent = D.module && D.module.is_open ? '● Lesson open' : '○ Lesson closed';
     $('openToggle').style.color = D.module && D.module.is_open ? 'var(--green)' : 'var(--red)';
     $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
-    render();
+    render(); loadRoster();
   } catch (e) { alert('Could not load data: ' + (e.message || e)); }
   $('refresh').disabled = false;
 }
@@ -252,6 +261,35 @@ $('openToggle').onclick = async () => {
   if (!confirm(next ? 'Open the lesson so students can start new attempts?' : 'Close the lesson? Students will not be able to START new attempts (attempts in progress can still finish).')) return;
   const { error } = await sb.from('cnc_modules').update({ is_open: next }).eq('id', D.module.id);
   if (error) alert(error.message); else load();
+};
+// ---------- roster & PINs ----------
+let newPins = [];
+async function loadRoster() {
+  if (demo) { $('rosterN').textContent = 'not available in the sample preview'; return; }
+  const { count, error } = await sb.from('cnc_roster').select('usn', { count: 'exact', head: true });
+  $('rosterN').textContent = error ? '' : `${count} student${count === 1 ? '' : 's'} on the roster`;
+}
+$('rosterIssue').onclick = async () => {
+  $('rosterErr').textContent = '';
+  if (demo) { $('rosterErr').textContent = 'Sign in to issue PINs.'; return; }
+  const rows = $('rosterIn').value.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+    .map(l => { const m = l.split(/[,\t;]/); return { usn: (m[0] || '').replace(/\s/g, '').toUpperCase(), name: m.slice(1).join(' ').replace(/\s+/g, ' ').trim() }; });
+  if (!rows.length) { $('rosterErr').textContent = 'Paste at least one line: USN, Name'; return; }
+  if (!confirm(`Issue new PINs for ${rows.length} student${rows.length === 1 ? '' : 's'}? An old PIN for any of these USNs stops working.`)) return;
+  $('rosterIssue').disabled = true;
+  const { data, error } = await sb.rpc('cnc_roster_issue', { p_rows: rows });
+  $('rosterIssue').disabled = false;
+  if (error) { $('rosterErr').textContent = error.message; return; }
+  newPins = data || [];
+  $('rosterOut').innerHTML = '<thead><tr><th>USN</th><th>Name</th><th>PIN</th></tr></thead><tbody>' +
+    newPins.map(r => `<tr><td class="mono">${esc(r.usn)}</td><td>${esc(r.name)}</td><td class="mono">${esc(r.pin)}</td></tr>`).join('') + '</tbody>';
+  $('rosterOutW').classList.remove('hidden'); $('rosterCsv').classList.remove('hidden'); $('rosterIn').value = '';
+  loadRoster();
+};
+$('rosterCsv').onclick = () => {
+  const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const blob = new Blob(['\ufeff' + ['USN,Name,PIN', ...newPins.map(r => [r.usn, r.name, r.pin].map(q).join(','))].join('\r\n')], { type: 'text/csv' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${CFG.MODULE_ID}_PINs_${new Date().toISOString().slice(0, 10)}.csv`; a.click();
 };
 ['q', 'from', 'to', 'prefix'].forEach(id => $(id).addEventListener('input', () => render()));
 $('basis').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; basis = b.dataset.b; [...$('basis').children].forEach(x => x.classList.toggle('on', x === b)); render(); });
@@ -460,8 +498,9 @@ async function sampleData() {
   if (!TL) TL = await fetch('assets/timeline.json').then(r => r.json());
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const gauss = () => Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd());
-  const qdefs = [['q1', 'b', -1.2], ['q2', 'c', -1.6], ['q3', 'd', .6], ['q4', 'b', .1], ['q5', 'c', .4], ['q6', 'a', -.8], ['q7', 'b', .9], ['q8', 'b', -.3]];
-  const questions = qdefs.map(([qid, answer], i) => ({ qid, ord: i + 1, answer, prompt: ['Which point does the control move along the path?', 'Which features have NO error?', '0.8 mm nose, 45° chamfer: normal error?', 'OD turning toward chuck uses?', 'ID boring toward chuck uses?', 'Which two offset values are needed?', 'What does the tip code tell the control?', 'Correct way to switch ON compensation?'][i], options: ['a', 'b', 'c', 'd'].map(id => ({ id, text: 'Option ' + id.toUpperCase() })) }));
+  // synthetic key and prompts: the preview is public, so it must not show the real ones
+  const qdefs = [['q1', 'a', -1.2], ['q2', 'b', -1.6], ['q3', 'c', .6], ['q4', 'd', .1], ['q5', 'a', .4], ['q6', 'b', -.8], ['q7', 'c', .9], ['q8', 'd', -.3]];
+  const questions = qdefs.map(([qid, answer], i) => ({ qid, ord: i + 1, answer, prompt: 'Sample question ' + (i + 1), options: ['a', 'b', 'c', 'd'].map(id => ({ id, text: 'Option ' + id.toUpperCase() })) }));
   const names = ['Aarav', 'Diya', 'Rohan', 'Ananya', 'Karthik', 'Sneha', 'Varun', 'Meghana', 'Pranav', 'Shreya', 'Nikhil', 'Pooja', 'Suhas', 'Kavya', 'Akash', 'Navya'];
   const attempts = [], responses = []; const dur = TL.duration, now = Date.now();
   for (let s = 0; s < 64; s++) {
