@@ -110,78 +110,101 @@ SCENES = [
  ]},
 ]
 
-# MCQs. Answer key + feedback live server-side (Supabase) too; the page never ships the key.
+# MCQs: questions and options only. This repository is public, so the answer key, the
+# explanation and the per-option feedback live in source/key.py, which is git-ignored
+# (copy key.example.py to key.py). The student page never receives the key.
 QUESTIONS = [
  {"id": "q1", "scene": "nose",
   "prompt": "With tool nose radius compensation OFF, which point does the control move exactly along the programmed path?",
   "options": [
-   {"id": "a", "text": "The centre of the nose radius",
-    "fb": "The nose centre is only the programmed point when tip code 0 or 9 is used. Normally, offsets are touched off on X and Z, which locate the imaginary tip."},
-   {"id": "b", "text": "The imaginary tool tip, where the X and Z tangents to the nose meet", "fb": ""},
-   {"id": "c", "text": "The actual point of the nose arc that is in contact with the work",
-    "fb": "The contact point moves around the arc as the direction changes. The control doesn't track it — that is exactly why errors appear."},
-   {"id": "d", "text": "The turret reference point",
-    "fb": "The tool geometry offsets shift the turret reference to the touched-off point — the imaginary tip — so that is what follows the path."}],
-  "answer": "b"},
+   {"id": "a", "text": "The centre of the nose radius"},
+   {"id": "b", "text": "The imaginary tool tip, where the X and Z tangents to the nose meet"},
+   {"id": "c", "text": "The actual point of the nose arc that is in contact with the work"},
+   {"id": "d", "text": "The turret reference point"}]},
  {"id": "q2", "scene": "error",
   "prompt": "On which features does an uncompensated nose radius produce NO dimensional error?",
   "options": [
-   {"id": "a", "text": "45° chamfers", "fb": "45° is where the error is largest (0.414 R)."},
-   {"id": "b", "text": "Convex corner radii", "fb": "Arcs are cut oversize; the error peaks halfway around the arc."},
-   {"id": "c", "text": "Straight turning along Z and facing along X", "fb": ""},
-   {"id": "d", "text": "Tapers of any angle", "fb": "Any taper between 0° and 90° has a non-zero error R(sin θ + cos θ − 1)."}],
-  "answer": "c"},
+   {"id": "a", "text": "45° chamfers"},
+   {"id": "b", "text": "Convex corner radii"},
+   {"id": "c", "text": "Straight turning along Z and facing along X"},
+   {"id": "d", "text": "Tapers of any angle"}]},
  {"id": "q3", "scene": "calc",
   "prompt": "A 45° chamfer is finished with a 0.8 mm nose radius and compensation OFF. The error normal to the chamfer is about:",
   "options": [
-   {"id": "a", "text": "0.80 mm", "fb": "That is R itself. The error is R(sin 45° + cos 45° − 1) = 0.414 R."},
-   {"id": "b", "text": "0.23 mm", "fb": "0.23 mm is R(1 − cos 45°) — not the right relation. Use e = R(sin θ + cos θ − 1)."},
-   {"id": "c", "text": "1.13 mm", "fb": "1.13 mm is R√2 — the distance from nose centre to imaginary tip, not the surface error."},
-   {"id": "d", "text": "0.33 mm", "fb": ""}],
-  "answer": "d"},
+   {"id": "a", "text": "0.80 mm"},
+   {"id": "b", "text": "0.23 mm"},
+   {"id": "c", "text": "1.13 mm"},
+   {"id": "d", "text": "0.33 mm"}]},
  {"id": "q4", "scene": "g4142",
   "prompt": "Standard lathe view (+X up, tool above the centre line). Outside-diameter turning toward the chuck uses:",
   "options": [
-   {"id": "a", "text": "G41", "fb": "Facing along the motion (−Z), the tool is on the RIGHT of the profile, so it is G42. G41 is for boring toward the chuck."},
-   {"id": "b", "text": "G42", "fb": ""},
-   {"id": "c", "text": "G40", "fb": "G40 cancels compensation."},
-   {"id": "d", "text": "G43", "fb": "G43 is tool length compensation on machining centres, not nose radius compensation."}],
-  "answer": "b"},
+   {"id": "a", "text": "G41"},
+   {"id": "b", "text": "G42"},
+   {"id": "c", "text": "G40"},
+   {"id": "d", "text": "G43"}]},
  {"id": "q5", "scene": "g4142",
   "prompt": "Same view. Boring an inside diameter toward the chuck uses:",
   "options": [
-   {"id": "a", "text": "G42", "fb": "Inside the bore the tool is on the other side of the profile — LEFT of the motion — so G41."},
-   {"id": "b", "text": "G40", "fb": "G40 cancels compensation."},
-   {"id": "c", "text": "G41", "fb": ""},
-   {"id": "d", "text": "Either — the control decides from the tip code",
-    "fb": "The tip code sets where the imaginary tip lies on the nose; the side of the profile is still chosen by G41/G42."}],
-  "answer": "c"},
+   {"id": "a", "text": "G42"},
+   {"id": "b", "text": "G40"},
+   {"id": "c", "text": "G41"},
+   {"id": "d", "text": "Either — the control decides from the tip code"}]},
  {"id": "q6", "scene": "offsets",
   "prompt": "Which two values must be in the tool offset page for compensation to work correctly?",
   "options": [
-   {"id": "a", "text": "Nose radius R and tip orientation code T", "fb": ""},
-   {"id": "b", "text": "X and Z geometry offsets only", "fb": "X and Z locate the imaginary tip, but without R and T the control can't compute the nose-centre offset."},
-   {"id": "c", "text": "Nose radius R and the wear X value", "fb": "Wear X adjusts size; the control still needs T to know where the imaginary tip lies."},
-   {"id": "d", "text": "Cutting speed and feed", "fb": "Speed and feed are programmed with S and F; they do not affect the compensation geometry."}],
-  "answer": "a"},
+   {"id": "a", "text": "Nose radius R and tip orientation code T"},
+   {"id": "b", "text": "X and Z geometry offsets only"},
+   {"id": "c", "text": "Nose radius R and the wear X value"},
+   {"id": "d", "text": "Cutting speed and feed"}]},
  {"id": "q7", "scene": "offsets",
   "prompt": "What does the tip orientation code (T) tell the control?",
   "options": [
-   {"id": "a", "text": "The insert shape (C, D, V…)", "fb": "Insert shape is not entered for compensation. T describes direction only."},
-   {"id": "b", "text": "The direction of the imaginary tip from the nose centre", "fb": ""},
-   {"id": "c", "text": "Which side of the profile the tool is on", "fb": "That is chosen in the program with G41/G42, not by T."},
-   {"id": "d", "text": "How much nose wear to add", "fb": "Wear is entered in the wear R column; T is a direction code."}],
-  "answer": "b"},
+   {"id": "a", "text": "The insert shape (C, D, V…)"},
+   {"id": "b", "text": "The direction of the imaginary tip from the nose centre"},
+   {"id": "c", "text": "Which side of the profile the tool is on"},
+   {"id": "d", "text": "How much nose wear to add"}]},
  {"id": "q8", "scene": "program",
   "prompt": "Which is the correct way to switch ON nose radius compensation?",
   "options": [
-   {"id": "a", "text": "On the first G02/G03 arc of the profile", "fb": "Starting compensation on an arc raises an alarm on most controls."},
-   {"id": "b", "text": "On a straight G00/G01 move, clear of the part, longer than the nose radius", "fb": ""},
-   {"id": "c", "text": "In a block with no X or Z motion, just before the profile", "fb": "The offset is built up during motion; a block with no X/Z motion gives it nothing to work with."},
-   {"id": "d", "text": "On the first cutting move, with the tool already touching the part", "fb": "The tool would gouge or leave a mark as the offset builds up. Start in clear air."}],
-  "answer": "b"},
+   {"id": "a", "text": "On the first G02/G03 arc of the profile"},
+   {"id": "b", "text": "On a straight G00/G01 move, clear of the part, longer than the nose radius"},
+   {"id": "c", "text": "In a block with no X or Z motion, just before the profile"},
+   {"id": "d", "text": "On the first cutting move, with the tool already touching the part"}]},
 ]
+
+try:
+    from key import KEY  # private: {qid: {"answer": "b", "why": "...", "fb": {"a": "why a is wrong", ...}}}
+except ImportError:
+    KEY = None
+
+
+def sql(v):
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+def write_answers_sql(path="../supabase/answers.sql", module="tnrc-v1"):
+    """The private seed for Supabase: questions + key. Never commit the file it writes."""
+    rows = []
+    for i, q in enumerate(QUESTIONS, 1):
+        k = KEY[q["id"]]
+        opts = [{"id": o["id"], "text": o["text"]} for o in q["options"]]
+        assert k["answer"] in {o["id"] for o in opts}, q["id"]
+        rows.append(f"({sql(module)},{sql(q['id'])},{i},{sql(q['scene'])},{sql(q['prompt'])},"
+                    f"{sql(json.dumps(opts, ensure_ascii=False))},{sql(k['answer'])},"
+                    f"{sql(json.dumps(k.get('fb', {}), ensure_ascii=False))},{sql(k['why'])})")
+    with open(path, "w") as f:
+        f.write("-- PRIVATE: questions + answer key. Do not commit (git-ignored). Run after setup.sql.\n"
+                "insert into public.cnc_questions(module_id,qid,ord,scene,prompt,options,answer,feedback,why) values\n"
+                + ",\n".join(rows) + "\n"
+                "on conflict (module_id,qid) do update set ord=excluded.ord,scene=excluded.scene,prompt=excluded.prompt,"
+                "options=excluded.options,answer=excluded.answer,feedback=excluded.feedback,why=excluded.why;\n")
+
 
 if __name__ == "__main__":
     json.dump({"scenes": SCENES, "questions": QUESTIONS}, open("lesson.json", "w"), indent=1, ensure_ascii=False)
     print(sum(len(s["lines"]) for s in SCENES), "lines;", len(QUESTIONS), "questions")
+    if KEY:
+        write_answers_sql()
+        print("wrote ../supabase/answers.sql (private; do not commit)")
+    else:
+        print("no key.py: answers.sql not written")
